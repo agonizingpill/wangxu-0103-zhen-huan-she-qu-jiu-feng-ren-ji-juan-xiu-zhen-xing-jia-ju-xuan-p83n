@@ -25,4 +25,4 @@ Python 3.11.2，使用标准库，五服务是 API、网关、后台进程、快
 5. 主管预留，真从 `BIN-NA` 和 `BIN-NB` 各取一枚针。吊起隔离时，已预留也不能发放。
 6. 核对实取盒及收件台 `DESK-BANK`，逐盒交接。撤销未交接的预留会把明确数量还给原物料盒。
 
-源码见 `domain/`，业务数据库见主 schema 和迁移。其他命令和数据含义见 [维修台的交付口径](docs/workshop-issue.md)。许可证见 [LICENSE](LICENSE)。
+源码见 `domain/`，业务数据库见主 schema 和迁移。其他命令和数据含义见 [维修台的交付口径](docs/workshop-issue.md)。新配包排法的对照、主管签署与换版见 [新配包排法的对照与换版](docs/ranking-trial.md)。许可证见 [LICENSE](LICENSE)。

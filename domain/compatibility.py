@@ -141,6 +141,11 @@ def publish(conn, body, _role):
         raise BusinessError("Signed ruler sheet no longer matches this approved kit guide")
     if live:
         conn.execute("UPDATE compatibility_guides SET state='retired' WHERE code=?", (live[0],))
+        # A guide update invalidates every comparison still describing the old table.
+        conn.execute(
+            "UPDATE ranking_trials SET state='void' WHERE guide=? AND state IN ('running','complete','signed')",
+            (live[0],),
+        )
     conn.execute("UPDATE compatibility_guides SET state='current',signed_slip=?,fingerprint=? WHERE code=?",
                  (stamp,record["working_fingerprint"],key))
     return inspect_guide(conn, {"guide": key}, _role)

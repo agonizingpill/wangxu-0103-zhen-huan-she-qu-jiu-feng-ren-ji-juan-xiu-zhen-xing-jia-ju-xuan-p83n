@@ -1,5 +1,12 @@
 """Access-controlled donor machine, fitting guide and parts transfer commands."""
-from domain import compatibility, donor_bench, kit_ranking, part_store, repair_transfer
+from domain import (
+    compatibility,
+    donor_bench,
+    kit_ranking,
+    part_store,
+    ranking_trial,
+    repair_transfer,
+)
 
 ALL = {"admin", "operator", "viewer"}
 STAFF = {"admin", "operator"}
@@ -30,7 +37,17 @@ OPERATIONS = {
     "reservation-note": (repair_transfer.inspect, ALL),
     "return-kit": (repair_transfer.cancel, ADMIN),
     "handoff-kit": (repair_transfer.receive, OP),
+    "open-trial": (ranking_trial.open_trial, ADMIN),
+    "process-trial": (ranking_trial.process_trial, STAFF),
+    "sign-trial": (ranking_trial.sign_trial, ADMIN),
+    "swap-arrangement": (ranking_trial.swap_arrangement, ADMIN),
+    "trial-note": (ranking_trial.note, ALL),
 }
 
 NO_REPLAY = {"machine-history", "bench-work", "inspect-guide", "stock-report", "bin-trace",
-             "recommendation-note", "reservation-note"}
+             "recommendation-note", "reservation-note", "trial-note"}
+
+
+def worker_once(conn):
+    """Background entry point invoked by the worker service inside its own transaction."""
+    ranking_trial.worker_once(conn)

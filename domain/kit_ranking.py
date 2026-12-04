@@ -1,5 +1,4 @@
-"""Search by repair wording, physical clearance and reported fit success, then apply RRF."""
-from collections import defaultdict
+"""Search by repair wording, physical clearance and reported fit success, then fuse ranks."""
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -8,7 +7,7 @@ import math
 from runtime.dispatch import canonical
 from runtime.errors import BusinessError
 
-from domain import compatibility, donor_bench, part_store, repair_types as data
+from domain import arrangement, compatibility, donor_bench, part_store, repair_types as data
 
 
 @dataclass(frozen=True)
@@ -87,8 +86,8 @@ def experience(conn, candidates, target, textile):
     return as_rank(scores)
 
 
-def list_ranked(conn, current, specs, inventory, request):
-    target = data.MachineFit.from_row(specs)
+def gate(conn, current, target, inventory):
+    """Apply the same physical and stock threshold regardless of the arrangement."""
     eligible = []
     rejected = []
     for row in compatibility.entries(conn, current["code"]):
@@ -98,21 +97,31 @@ def list_ranked(conn, current, specs, inventory, request):
             rejected.append({"kit": row["code"], "physical_mismatch": fixed, "unavailable_units": need})
         else:
             eligible.append(row)
-    signals = {
+    return eligible, rejected
+
+
+def signals_for(conn, eligible, target, request):
+    """Build the three evidence routes that every arrangement must fuse from."""
+    return {
         "wording": lexical(eligible, data.search_terms(request.phrase)),
         "clearance": geometric(eligible, target),
         "known_fit": experience(conn, eligible, target, request.textile),
     }
-    points = defaultdict(float)
-    for ranking in signals.values():
-        for code, position in ranking.items():
-            points[code] += 1/(12 + position)
+
+
+def list_ranked(conn, current, specs, inventory, request, code=arrangement.LEGACY):
+    target = data.MachineFit.from_row(specs)
+    eligible, rejected = gate(conn, current, target, inventory)
+    signals = signals_for(conn, eligible, target, request)
+    ordering, points = arrangement.order(signals, code)
+    field = arrangement.score_field(code)
     options = []
-    for r in sorted(eligible, key=lambda kit: (-points[kit["code"]], kit["code"]))[:request.limit]:
+    for kit_code in ordering[:request.limit]:
+        row = next(item for item in eligible if item["code"] == kit_code)
         options.append({
-            "kit": r["code"], "heading": r["heading"], "required_units": part_store.required(r),
-            "rrf": round(points[r["code"]], 9),
-            "routes": {name: placements[r["code"]] for name, placements in signals.items() if r["code"] in placements},
+            "kit": row["code"], "heading": row["heading"], "required_units": part_store.required(row),
+            field: round(points[kit_code], 9) if code == arrangement.LEGACY else points[kit_code],
+            "routes": {name: placements[kit_code] for name, placements in signals.items() if kit_code in placements},
         })
     return options, rejected
 
@@ -132,18 +141,43 @@ def record(conn, body, _role):
         if earlier["search_fingerprint"] != checksum:
             raise BusinessError("Recommendation number already records another repair request")
         return json.loads(earlier["outcome"])
+    from domain import ranking_trial
+    active_code, active_slip = ranking_trial.active_arrangement(conn)
     unit = donor_bench.machine(conn, request.machine)
     if unit["status"] != "ready":
         raise BusinessError("Only a ready measured donor machine can request a kit")
     stamp = donor_bench.observed(conn, request.machine)
     current = compatibility.guide(conn)
-    options, rejected = list_ranked(conn, current, stamp, part_store.free_counts(conn, unit["station"]), request)
+    inventory = part_store.free_counts(conn, unit["station"])
+    target = data.MachineFit.from_row(stamp)
+    eligible, rejected = gate(conn, current, target, inventory)
+    signals = signals_for(conn, eligible, target, request)
+    ordering, points = arrangement.order(signals, active_code)
+    field = arrangement.score_field(active_code)
+    options = []
+    for kit_code in ordering[:request.limit]:
+        row = next(item for item in eligible if item["code"] == kit_code)
+        options.append({
+            "kit": row["code"], "heading": row["heading"], "required_units": part_store.required(row),
+            field: round(points[kit_code], 9) if active_code == arrangement.LEGACY else points[kit_code],
+            "routes": {name: placements[kit_code] for name, placements in signals.items() if kit_code in placements},
+        })
     packet = {"recommendation": request.reference, "machine": unit["code"], "measurement": stamp["revision"],
               "guide": current["code"], "guide_fingerprint": current["fingerprint"], "query": request.phrase,
+              "arrangement": active_code, "arrangement_slip": active_slip,
               "eligible": options, "rejected": rejected}
-    conn.execute("INSERT INTO recommendation_notes VALUES (?,?,?,?,?,?,?,?)",
-                 (request.reference, unit["code"], stamp["revision"], current["code"], current["fingerprint"],
-                  request.phrase, checksum, canonical(packet)))
+    conn.execute(
+        "INSERT INTO recommendation_notes(code,machine,machine_revision,guide,guide_fingerprint,query,"
+        "search_fingerprint,outcome,arrangement,arrangement_slip) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (request.reference, unit["code"], stamp["revision"], current["code"], current["fingerprint"],
+         request.phrase, checksum, canonical(packet), active_code, active_slip),
+    )
+    conn.execute("INSERT INTO recommendation_stock(recommendation,inventory) VALUES (?,?)",
+                 (request.reference, canonical(inventory)))
+    for kit_code in ordering:
+        placements = {name: route[kit_code] for name, route in signals.items() if kit_code in route}
+        conn.execute("INSERT INTO recommendation_route_evidence VALUES (?,?,?)",
+                     (request.reference, kit_code, canonical(placements)))
     for position, found in enumerate(options, 1):
         conn.execute("INSERT INTO recommended_kits VALUES (?,?,?,?)",
                      (request.reference, position, found["kit"], canonical(found["routes"])))
